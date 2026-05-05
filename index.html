@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>리만 제타 함수 시뮬레이터</title>
+  <style>
+    :root {
+      --color-text-primary: #111;
+      --color-text-secondary: #555;
+      --color-background-secondary: #f4f4f4;
+      --border-radius-md: 8px;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --color-text-primary: #f0f0f0; --color-text-secondary: #aaa; --color-background-secondary: #1e1e1e; }
+      body { background: #121212; }
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; color: var(--color-text-primary);
+           max-width: 900px; margin: 40px auto; padding: 0 20px; }
+    input, button { font-size: 14px; padding: 5px 8px; border-radius: 4px;
+                    border: 1px solid #ccc; background: inherit; color: inherit; }
+    button { cursor: pointer; padding: 6px 12px; }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); }
+
+    #loading-overlay {
+      position: fixed; inset: 0; background: rgba(0,0,0,0.7);
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 14px; color: #fff; font-size: 15px; z-index: 99;
+    }
+    #loading-overlay.hidden { display: none; }
+    .spinner { width: 40px; height: 40px; border: 4px solid rgba(255,255,255,0.25);
+               border-top-color: #fff; border-radius: 50%; animation: spin 0.8s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    #loading-sub { font-size: 12px; color: rgba(255,255,255,0.6); }
+  </style>
+</head>
+<body>
+
+<div id="loading-overlay">
+  <div class="spinner"></div>
+  <div id="loading-msg">Python 환경 초기화 중…</div>
+  <div id="loading-sub">최초 로드 시 ~20초 소요 (이후 캐시됨)</div>
+</div>
+
+<h2 class="sr-only">리만 제타 함수 복소 궤적 시뮬레이터</h2>
+
+<div style="display: grid; grid-template-columns: 1fr; gap: 14px;">
+
+  <div style="display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 10px;">
+    <div>
+      <label id="label-fixed" style="display: block; font-size: 12px; color: var(--color-text-secondary); margin-bottom: 4px;">σ (실수부, 고정)</label>
+      <input type="number" id="sigma" value="0.5" step="0.01" min="0.1" max="1.5" style="width: 100%;" />
+    </div>
+    <div>
+      <label id="label-sweep1" style="display: block; font-size: 12px; color: var(--color-text-secondary); margin-bottom: 4px;">t 시작</label>
+      <input type="number" id="tmin" value="0" step="1" style="width: 100%;" />
+    </div>
+    <div>
+      <label id="label-sweep2" style="display: block; font-size: 12px; color: var(--color-text-secondary); margin-bottom: 4px;">t 끝</label>
+      <input type="number" id="tmax" value="50" step="1" style="width: 100%;" />
+    </div>
+    <div>
+      <label style="display: block; font-size: 12px; color: var(--color-text-secondary); margin-bottom: 4px;">샘플 수</label>
+      <input type="number" id="npts" value="2000" step="200" min="200" max="6000" style="width: 100%;" />
+    </div>
+  </div>
+
+  <div style="display: flex; align-items: center; gap: 10px;">
+    <label id="label-slider" style="font-size: 12px; color: var(--color-text-secondary); white-space: nowrap;">σ 실시간 조정</label>
+    <div style="flex: 1; position: relative;">
+      <input type="range" id="sigma-slider" min="0.1" max="1.5" step="0.01" value="0.5" style="width: 100%;" />
+      <div id="slider-marker" style="position: absolute; left: 28.57%; top: -6px; transform: translateX(-50%); font-size: 10px; color: var(--color-text-secondary); pointer-events: none;">│ 임계선</div>
+    </div>
+    <span id="sigma-display" style="font-size: 13px; font-family: monospace; font-weight: 600; width: 44px; text-align: right;">0.50</span>
+  </div>
+
+  <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+    <button id="btn-plot">그리기</button>
+    <button id="btn-animate">▶ 애니메이션</button>
+    <button id="btn-swap">⇄ 허수부 고정으로</button>
+    <button id="btn-preset1">σ=0.5, t∈[0,50]</button>
+    <button id="btn-preset2">σ=0.5, t∈[0,30]</button>
+    <button id="btn-preset3">σ=0.7, t∈[0,50]</button>
+    <span id="status" style="font-size: 12px; color: var(--color-text-secondary); margin-left: auto;"></span>
+  </div>
+
+  <div style="position: relative; width: 100%; height: 480px; background: var(--color-background-secondary); border-radius: var(--border-radius-md);">
+    <canvas id="canvas" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%;"></canvas>
+  </div>
+
+  <div style="display: flex; gap: 16px; font-size: 12px; color: var(--color-text-secondary); flex-wrap: wrap;">
+    <span style="display: flex; align-items: center; gap: 6px;"><span style="width: 14px; height: 2px; background: linear-gradient(90deg,#378ADD,#D85A30); display:inline-block;"></span>곡선 색은 매개변수 진행 (파랑→빨강)</span>
+    <span style="display: flex; align-items: center; gap: 6px;"><span style="width: 8px; height: 8px; background: #1D9E75; border-radius: 50%; display:inline-block;"></span>현재 점</span>
+    <span style="display: flex; align-items: center; gap: 6px;"><span style="width: 8px; height: 8px; background: #A32D2D; border-radius: 50%; display:inline-block;"></span>원점</span>
+  </div>
+
+  <div id="info" style="font-size: 12px; color: var(--color-text-secondary); line-height: 1.6;"></div>
+
+</div>
+
+<script>
+(function () {
+
+  // ─── CONFIG ────────────────────────────────────────────────────────────────
+  const CONFIG = {
+    CANVAS_PADDING: 30,
+    BOUNDS_DEFAULTS: { xMin: -1, xMax: 2, yMin: -1.5, yMax: 1.5 },
+    BOUNDS_PAD: 0.3,
+    CRITICAL_LINE_TOL: 0.05,
+    COLOR_START: { r: 0x37, g: 0x8A, b: 0xDD },
+    COLOR_END:   { r: 0xD8, g: 0x5A, b: 0x30 },
+    COLOR_ORIGIN_DOT:  '#A32D2D',
+    COLOR_CURRENT_DOT: '#1D9E75',
+    ORIGIN_DOT_RADIUS:  4,
+    CURRENT_DOT_RADIUS: 6,
+    CURVE_LINE_WIDTH: 1.4,
+    LABEL_FONT: '11px sans-serif',
+    ANIMATION_FRAMES: 400,
+    NPTS_MIN: 200,
+    NPTS_MAX: 6000,
+    TICK_SIZE: 5,
+  };
+
+  // ─── MODES ─────────────────────────────────────────────────────────────────
+  const MODES = {
+    im_sweep: {
+      swapLabel:     '⇄ 허수부 고정으로',
+      labelFixed:    'σ (실수부, 고정)',
+      labelSweep1:   't 시작',
+      labelSweep2:   't 끝',
+      labelSlider:   'σ 실시간 조정',
+      sweepName:     't',
+      fixedName:     'σ',
+      sliderMin:     0.1, sliderMax: 1.5, sliderStep: 0.01, sliderDecimals: 2,
+      sliderDefault: 0.5,
+      markerLabel:   '│ 임계선',
+      markerPercent: (0.5 - 0.1) / (1.5 - 0.1) * 100,
+      sweep1Default: 0,   sweep2Default: 50,
+      presets: [
+        { label: 'σ=0.5, t∈[0,50]',  fixed: 0.5, s1: 0, s2: 50, N: 2000 },
+        { label: 'σ=0.5, t∈[0,30]',  fixed: 0.5, s1: 0, s2: 30, N: 1500 },
+        { label: 'σ=0.7, t∈[0,50]',  fixed: 0.7, s1: 0, s2: 50, N: 2000 },
+      ],
+    },
+    re_sweep: {
+      swapLabel:     '⇄ 실수부 고정으로',
+      labelFixed:    't (허수부, 고정)',
+      labelSweep1:   'σ 시작',
+      labelSweep2:   'σ 끝',
+      labelSlider:   't 실시간 조정',
+      sweepName:     'σ',
+      fixedName:     't',
+      sliderMin:     0,   sliderMax: 50,  sliderStep: 0.1, sliderDecimals: 1,
+      sliderDefault: 14.1,
+      markerLabel:   '│ 1번 영점',
+      markerPercent: 14.1 / 50 * 100,
+      sweep1Default: 0.1, sweep2Default: 1.5,
+      presets: [
+        { label: 't=14.1, σ∈[0.1,1.5]', fixed: 14.134, s1: 0.1, s2: 1.5, N: 1000 },
+        { label: 't=21.0, σ∈[0.1,1.5]', fixed: 21.022, s1: 0.1, s2: 1.5, N: 1000 },
+        { label: 't=25.0, σ∈[0.1,1.5]', fixed: 25.011, s1: 0.1, s2: 1.5, N: 1000 },
+      ],
+    },
+  };
+
+  // ─── PYODIDE WEB WORKER ───────────────────────────────────────────────────
+  // Pyodide CDN: https://pyodide.org/en/stable/ 에서 최신 버전 확인
+  const PYODIDE_CDN = 'https://cdn.jsdelivr.net/pyodide/v0.26.4/full/';
+
+  const WORKER_SRC = `
+importScripts('${PYODIDE_CDN}pyodide.js');
+
+let py = null;
+let busy = false;
+let latest = null;
+
+async function boot() {
+  self.postMessage({ type: 'status', msg: 'Pyodide 로드 중… (약 10MB)' });
+  py = await loadPyodide({ indexURL: '${PYODIDE_CDN}' });
+  self.postMessage({ type: 'status', msg: 'mpmath 패키지 로드 중…' });
+  await py.loadPackage('mpmath');
+  self.postMessage({ type: 'ready' });
+}
+
+self.onmessage = function({ data }) {
+  latest = data;
+  if (!busy) processNext();
+};
+
+async function processNext() {
+  if (!latest) return;
+  busy = true;
+  while (latest) {
+    const job = latest;
+    latest = null;
+    await processJob(job);
+  }
+  busy = false;
+}
+
+async function processJob({ id, args }) {
+  try {
+    py.globals.set('_s', JSON.stringify(args));
+    const json = py.runPython(\`
+import mpmath, time, json as J
+a = J.loads(_s)
+n = int(a['n'])
+t0 = time.perf_counter()
+pts = []
+if a['mode'] == 'im_sweep':
+    sigma = float(a['sigma'])
+    ta, tb = float(a['t_min']), float(a['t_max'])
+    for i in range(n):
+        tv = ta + (tb - ta) * i / max(n - 1, 1)
+        z = mpmath.fp.zeta(complex(sigma, tv))
+        pts.append({'re': z.real, 'im': z.imag, 'param': tv})
+else:
+    tv = float(a['t'])
+    sa, sb = float(a['sigma_min']), float(a['sigma_max'])
+    for i in range(n):
+        sv = sa + (sb - sa) * i / max(n - 1, 1)
+        z = mpmath.fp.zeta(complex(sv, tv))
+        pts.append({'re': z.real, 'im': z.imag, 'param': sv})
+elapsed = (time.perf_counter() - t0) * 1000
+J.dumps({'points': pts, 'elapsed_ms': elapsed})
+\`);
+    self.postMessage({ type: 'result', id, data: JSON.parse(json) });
+  } catch(e) {
+    self.postMessage({ type: 'error', id, msg: String(e) });
+  }
+}
+
+boot();
+`;
+
+  const worker = new Worker(
+    URL.createObjectURL(new Blob([WORKER_SRC], { type: 'application/javascript' }))
+  );
+
+  let latestReqId = 0;
+
+  // ─── APPLICATION STATE ────────────────────────────────────────────────────
+  const canvas = document.getElementById('canvas');
+  const ctx = canvas.getContext('2d');
+  const state = {
+    mode: 'im_sweep',
+    pathPoints: [],
+    bounds: { xMin: -2, xMax: 4, yMin: -3, yMax: 3 },
+    anim: { running: false, idx: 0, raf: null },
+    canvasW: 0, canvasH: 0,
+  };
+
+  // ─── CANVAS & PROJECTION ──────────────────────────────────────────────────
+  function setupCanvas() {
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    state.canvasW = rect.width; state.canvasH = rect.height;
+    canvas.width = rect.width * dpr; canvas.height = rect.height * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  function project(x, y) {
+    const pad = CONFIG.CANVAS_PADDING;
+    const w = state.canvasW - 2 * pad, h = state.canvasH - 2 * pad;
+    const scale = Math.min(w / (state.bounds.xMax - state.bounds.xMin),
+                           h / (state.bounds.yMax - state.bounds.yMin));
+    const cx = state.canvasW / 2, cy = state.canvasH / 2;
+    const midX = (state.bounds.xMin + state.bounds.xMax) / 2;
+    const midY = (state.bounds.yMin + state.bounds.yMax) / 2;
+    return [cx + (x - midX) * scale, cy - (y - midY) * scale];
+  }
+
+  function isDark() { return matchMedia('(prefers-color-scheme: dark)').matches; }
+
+  // ─── RENDERING ────────────────────────────────────────────────────────────
+  function drawAxes() {
+    const W = state.canvasW, H = state.canvasH;
+    ctx.clearRect(0, 0, W, H);
+    const dark = isDark();
+    const gridColor = dark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)';
+    const axisColor = dark ? 'rgba(255,255,255,0.35)' : 'rgba(0,0,0,0.35)';
+    const textColor = dark ? 'rgba(255,255,255,0.55)' : 'rgba(0,0,0,0.55)';
+    const tick = CONFIG.TICK_SIZE;
+
+    ctx.strokeStyle = gridColor; ctx.lineWidth = 0.5;
+    const xStart = Math.ceil(state.bounds.xMin), xEnd = Math.floor(state.bounds.xMax);
+    for (let x = xStart; x <= xEnd; x++) {
+      const [px] = project(x, 0);
+      ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, H); ctx.stroke();
+    }
+    const yStart = Math.ceil(state.bounds.yMin), yEnd = Math.floor(state.bounds.yMax);
+    for (let y = yStart; y <= yEnd; y++) {
+      const [, py] = project(0, y);
+      ctx.beginPath(); ctx.moveTo(0, py); ctx.lineTo(W, py); ctx.stroke();
+    }
+
+    ctx.strokeStyle = axisColor; ctx.lineWidth = 1;
+    const [ox, oy] = project(0, 0);
+    ctx.beginPath(); ctx.moveTo(0, oy); ctx.lineTo(W, oy);
+    ctx.moveTo(ox, 0); ctx.lineTo(ox, H); ctx.stroke();
+
+    ctx.fillStyle = textColor; ctx.font = CONFIG.LABEL_FONT;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    for (let x = xStart; x <= xEnd; x++) {
+      if (x === 0) continue;
+      const [px] = project(x, 0);
+      ctx.beginPath(); ctx.moveTo(px, oy - tick); ctx.lineTo(px, oy + tick); ctx.stroke();
+      ctx.fillText(x, px, oy + tick + 2);
+    }
+    ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+    for (let y = yStart; y <= yEnd; y++) {
+      if (y === 0) continue;
+      const [, py] = project(0, y);
+      ctx.beginPath(); ctx.moveTo(ox - tick, py); ctx.lineTo(ox + tick, py); ctx.stroke();
+      ctx.fillText(y, ox - tick - 3, py);
+    }
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.fillText('Re ζ', W - 35, oy - 6);
+    ctx.fillText('Im ζ', ox + 6, 14);
+  }
+
+  function drawGradientCurve(limit) {
+    const total = state.pathPoints.length;
+    const cs = CONFIG.COLOR_START, ce = CONFIG.COLOR_END;
+    for (let i = 1; i < limit; i++) {
+      const f = i / (total - 1);
+      const r = Math.round(cs.r + f * (ce.r - cs.r));
+      const g = Math.round(cs.g + f * (ce.g - cs.g));
+      const b = Math.round(cs.b + f * (ce.b - cs.b));
+      ctx.strokeStyle = `rgb(${r},${g},${b})`;
+      ctx.lineWidth = CONFIG.CURVE_LINE_WIDTH;
+      const [x1, y1] = project(state.pathPoints[i-1].re, state.pathPoints[i-1].im);
+      const [x2, y2] = project(state.pathPoints[i].re, state.pathPoints[i].im);
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    }
+  }
+
+  function drawOriginMarker() {
+    const [ox, oy] = project(0, 0);
+    ctx.fillStyle = CONFIG.COLOR_ORIGIN_DOT;
+    ctx.beginPath(); ctx.arc(ox, oy, CONFIG.ORIGIN_DOT_RADIUS, 0, Math.PI * 2); ctx.fill();
+  }
+
+  function drawCurrentPointMarker(limit, dark) {
+    if (limit <= 0) return;
+    const p = state.pathPoints[Math.min(limit, state.pathPoints.length) - 1];
+    const [px, py] = project(p.re, p.im);
+    ctx.fillStyle = CONFIG.COLOR_CURRENT_DOT;
+    ctx.beginPath(); ctx.arc(px, py, CONFIG.CURRENT_DOT_RADIUS, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = dark ? '#fff' : '#000'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.fillStyle = dark ? 'rgba(255,255,255,0.85)' : 'rgba(0,0,0,0.85)';
+    ctx.font = CONFIG.LABEL_FONT;
+    const m = MODES[state.mode];
+    ctx.fillText(`${m.sweepName} = ${p.param.toFixed(m.sliderDecimals)}`, px + 10, py - 8);
+  }
+
+  function drawCurve(uptoIdx) {
+    if (state.pathPoints.length < 2) return;
+    const dark = isDark();
+    const limit = uptoIdx ?? state.pathPoints.length;
+    drawGradientCurve(limit); drawOriginMarker(); drawCurrentPointMarker(limit, dark);
+  }
+
+  function redraw(uptoIdx) { drawAxes(); drawCurve(uptoIdx); }
+
+  // ─── COMPUTATION ──────────────────────────────────────────────────────────
+  function readInputs() {
+    return {
+      fixed: parseFloat(document.getElementById('sigma').value),
+      s1:    parseFloat(document.getElementById('tmin').value),
+      s2:    parseFloat(document.getElementById('tmax').value),
+      N:     Math.max(CONFIG.NPTS_MIN, Math.min(CONFIG.NPTS_MAX,
+               parseInt(document.getElementById('npts').value, 10))),
+    };
+  }
+
+  function buildArgs(inputs) {
+    const { fixed, s1, s2, N } = inputs;
+    return state.mode === 'im_sweep'
+      ? { mode: 'im_sweep', sigma: fixed, t_min: s1, t_max: s2, n: N }
+      : { mode: 're_sweep', t: fixed, sigma_min: s1, sigma_max: s2, n: N };
+  }
+
+  function postCompute(inputs) {
+    const id = ++latestReqId;
+    return new Promise((resolve, reject) => {
+      function handler(e) {
+        if (e.data.type !== 'result' && e.data.type !== 'error') return;
+        if (e.data.id !== id) return;
+        worker.removeEventListener('message', handler);
+        if (e.data.type === 'result') resolve({ data: e.data.data, id });
+        else reject({ msg: e.data.msg, id });
+      }
+      worker.addEventListener('message', handler);
+      worker.postMessage({ id, args: buildArgs(inputs) });
+    });
+  }
+
+  function computeBounds(xMin, xMax, yMin, yMax) {
+    const d = CONFIG.BOUNDS_DEFAULTS, p = CONFIG.BOUNDS_PAD;
+    return {
+      xMin: Math.min(xMin, d.xMin) - p, xMax: Math.max(xMax, d.xMax) + p,
+      yMin: Math.min(yMin, d.yMin) - p, yMax: Math.max(yMax, d.yMax) + p,
+    };
+  }
+
+  function buildInfoText(inputs, elapsed) {
+    const { fixed, s1, s2, N } = inputs;
+    const m = MODES[state.mode];
+    let text = `${m.fixedName} = ${fixed}, ${m.sweepName} ∈ [${s1}, ${s2}], ${N}개 점, 계산 ${elapsed.toFixed(0)}ms (Pyodide/mpmath).`;
+    if (state.mode === 'im_sweep') {
+      text += Math.abs(fixed - 0.5) < CONFIG.CRITICAL_LINE_TOL
+        ? ` 임계선 — 곡선이 원점을 지나는 횟수 = 영점 개수.`
+        : ` σ ≠ 1/2 — 곡선이 원점을 피해 감습니다.`;
+    }
+    return text;
+  }
+
+  function setButtonsDisabled(disabled) {
+    ['btn-plot', 'btn-animate', 'btn-preset1', 'btn-preset2', 'btn-preset3', 'btn-swap'].forEach(id => {
+      document.getElementById(id).disabled = disabled;
+    });
+  }
+
+  function applyPointsToState(data, inputs) {
+    state.pathPoints = data.points;
+    let xMin = Infinity, xMax = -Infinity, yMin = Infinity, yMax = -Infinity;
+    for (const p of data.points) {
+      if (p.re < xMin) xMin = p.re; if (p.re > xMax) xMax = p.re;
+      if (p.im < yMin) yMin = p.im; if (p.im > yMax) yMax = p.im;
+    }
+    state.bounds = computeBounds(xMin, xMax, yMin, yMax);
+    document.getElementById('info').textContent = buildInfoText(inputs, data.elapsed_ms);
+  }
+
+  async function compute() {
+    const inputs = readInputs();
+    const statusEl = document.getElementById('status');
+    if (!(inputs.s2 > inputs.s1)) {
+      statusEl.textContent = MODES[state.mode].sweepName + ' 끝 > 시작이어야 합니다';
+      return false;
+    }
+    setButtonsDisabled(true);
+    statusEl.textContent = `계산 중… (${inputs.N}개 점)`;
+    try {
+      const { data } = await postCompute(inputs);
+      applyPointsToState(data, inputs);
+      statusEl.textContent = '';
+      return true;
+    } catch (e) {
+      statusEl.textContent = '오류: ' + (e.msg || String(e));
+      return false;
+    } finally {
+      setButtonsDisabled(false);
+    }
+  }
+
+  async function liveCompute(fixedVal) {
+    const inputs = readInputs();
+    inputs.fixed = fixedVal;
+    if (!(inputs.s2 > inputs.s1)) return;
+
+    const m = MODES[state.mode];
+    const statusEl = document.getElementById('status');
+    statusEl.textContent = `${m.fixedName} = ${fixedVal.toFixed(m.sliderDecimals)} 계산 중…`;
+    try {
+      const { data, id } = await postCompute(inputs);
+      if (id !== latestReqId) return;
+      applyPointsToState(data, inputs);
+      statusEl.textContent = '';
+      setupCanvas(); redraw();
+    } catch (e) {
+      if (e.id !== latestReqId) return;
+      statusEl.textContent = '오류: ' + (e.msg || String(e));
+    }
+  }
+
+  // ─── MODE MANAGEMENT ──────────────────────────────────────────────────────
+  function applyMode(mode) {
+    state.mode = mode;
+    const m = MODES[mode];
+    document.getElementById('label-fixed').textContent  = m.labelFixed;
+    document.getElementById('label-sweep1').textContent = m.labelSweep1;
+    document.getElementById('label-sweep2').textContent = m.labelSweep2;
+    document.getElementById('label-slider').textContent = m.labelSlider;
+    const slider = document.getElementById('sigma-slider');
+    slider.min = m.sliderMin; slider.max = m.sliderMax; slider.step = m.sliderStep;
+    slider.value = m.sliderDefault;
+    document.getElementById('sigma-display').textContent = m.sliderDefault.toFixed(m.sliderDecimals);
+    document.getElementById('sigma').value = m.sliderDefault;
+    document.getElementById('tmin').value  = m.sweep1Default;
+    document.getElementById('tmax').value  = m.sweep2Default;
+    const markerEl = document.getElementById('slider-marker');
+    markerEl.textContent = m.markerLabel;
+    markerEl.style.left  = m.markerPercent.toFixed(2) + '%';
+    document.getElementById('btn-swap').textContent = m.swapLabel;
+    m.presets.forEach((p, i) => {
+      document.getElementById(`btn-preset${i + 1}`).textContent = p.label;
+    });
+  }
+
+  // ─── EVENT HANDLERS ───────────────────────────────────────────────────────
+  function stopAnim() {
+    if (state.anim.running) {
+      state.anim.running = false;
+      if (state.anim.raf) cancelAnimationFrame(state.anim.raf);
+      document.getElementById('btn-animate').textContent = '▶ 애니메이션';
+    }
+  }
+
+  async function plot() {
+    stopAnim();
+    if (await compute()) { setupCanvas(); redraw(); }
+  }
+
+  async function animate() {
+    if (state.anim.running) { stopAnim(); redraw(); return; }
+    if (state.pathPoints.length === 0) {
+      if (!(await compute())) return;
+      setupCanvas();
+    }
+    state.anim.running = true; state.anim.idx = 0;
+    document.getElementById('btn-animate').textContent = '⏸ 정지';
+    const step = Math.max(1, Math.floor(state.pathPoints.length / CONFIG.ANIMATION_FRAMES));
+    function frame() {
+      if (!state.anim.running) return;
+      state.anim.idx += step;
+      if (state.anim.idx >= state.pathPoints.length) { state.anim.idx = state.pathPoints.length; stopAnim(); }
+      redraw(state.anim.idx);
+      if (state.anim.running) state.anim.raf = requestAnimationFrame(frame);
+    }
+    frame();
+  }
+
+  function syncSlider(val) {
+    const m = MODES[state.mode];
+    const s = parseFloat(val).toFixed(m.sliderDecimals);
+    document.getElementById('sigma').value               = s;
+    document.getElementById('sigma-slider').value        = s;
+    document.getElementById('sigma-display').textContent = s;
+  }
+
+  function applyPreset(idx) {
+    const preset = MODES[state.mode].presets[idx];
+    document.getElementById('tmin').value = preset.s1;
+    document.getElementById('tmax').value = preset.s2;
+    document.getElementById('npts').value = preset.N;
+    syncSlider(preset.fixed);
+    plot();
+  }
+
+  document.getElementById('btn-plot').addEventListener('click', plot);
+  document.getElementById('btn-animate').addEventListener('click', animate);
+  document.getElementById('btn-preset1').addEventListener('click', () => applyPreset(0));
+  document.getElementById('btn-preset2').addEventListener('click', () => applyPreset(1));
+  document.getElementById('btn-preset3').addEventListener('click', () => applyPreset(2));
+
+  document.getElementById('btn-swap').addEventListener('click', () => {
+    stopAnim();
+    applyMode(state.mode === 'im_sweep' ? 're_sweep' : 'im_sweep');
+    state.pathPoints = []; state.bounds = { xMin: -2, xMax: 4, yMin: -3, yMax: 3 };
+    setupCanvas(); redraw();
+  });
+
+  document.getElementById('sigma-slider').addEventListener('input', function () {
+    const m = MODES[state.mode];
+    const val = parseFloat(this.value);
+    document.getElementById('sigma').value               = val.toFixed(m.sliderDecimals);
+    document.getElementById('sigma-display').textContent = val.toFixed(m.sliderDecimals);
+    stopAnim(); liveCompute(val);
+  });
+
+  document.getElementById('sigma').addEventListener('change', function () {
+    const m = MODES[state.mode];
+    const val = Math.max(m.sliderMin, Math.min(m.sliderMax, parseFloat(this.value) || m.sliderDefault));
+    syncSlider(val); liveCompute(val);
+  });
+
+  window.addEventListener('resize', () => {
+    setupCanvas();
+    redraw(state.anim.running ? state.anim.idx : null);
+  });
+
+  // ─── WORKER EVENTS ────────────────────────────────────────────────────────
+  worker.addEventListener('message', function (e) {
+    if (e.data.type === 'status') {
+      document.getElementById('loading-msg').textContent = e.data.msg;
+    } else if (e.data.type === 'ready') {
+      document.getElementById('loading-overlay').classList.add('hidden');
+      setupCanvas();
+      plot();
+    }
+  });
+
+  setupCanvas();
+
+})();
+</script>
+</body>
+</html>
